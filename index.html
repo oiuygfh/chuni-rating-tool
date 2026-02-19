@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CHUNITHM ベスト枠手動更新ツール</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; }
+    h1 { font-size: 20px; margin: 10px 0; }
+    .muted { color:#666; font-size: 13px; }
+    .warn { color:#b00020; font-size: 13px; }
+    .ok { color:#0a7a0a; font-size: 13px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; margin: 12px 0; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    .twoCols { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 900px) { .row, .row3, .twoCols { grid-template-columns: 1fr; } }
+    label { display:block; margin-top: 8px; font-size: 14px; }
+    input, select, textarea { width: 100%; padding: 10px; font-size: 16px; box-sizing: border-box; }
+    button { padding: 10px 14px; font-size: 16px; margin-top: 10px; cursor: pointer; }
+    .pill { display:inline-block; padding:2px 8px; border:1px solid #ddd; border-radius:999px; font-size:12px; }
+
+    /* ===== テーブルの列ズレ対策 ===== */
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { border-bottom: 1px solid #eee; padding: 8px; font-size: 14px; vertical-align: top; }
+    th { text-align: left; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    td.center, th.center { text-align: center; }
+    td.title { word-break: break-word; }
+    /* 列幅（ズレにくくする） */
+    .col-rank { width: 40px; }
+    .col-diff { width: 70px; }
+    .col-level { width: 70px; }
+    .col-score { width: 100px; }
+    .col-rate { width: 80px; }
+
+    details > summary { cursor: pointer; user-select: none; }
+    .big { font-size: 22px; margin-top: 8px; }
+
+    /* ===== サジェストUI ===== */
+    .suggestWrap { position: relative; }
+    .suggestBox {
+      position: absolute; left: 0; right: 0; top: calc(100% + 4px);
+      border: 1px solid #ddd; background: #fff; border-radius: 10px;
+      max-height: 220px; overflow: auto; z-index: 50;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+      display: none;
+    }
+    .suggestItem {
+      padding: 10px; cursor: pointer; border-bottom: 1px solid #f0f0f0;
+      font-size: 14px;
+    }
+    .suggestItem:hover { background: #f6f6f6; }
+    .suggestItem:last-child { border-bottom: none; }
+  </style>
+</head>
+<body>
+
+<h1>CHUNITHM 旧枠30 + 新曲枠20（レーティング計算）</h1>
+<div class="muted">
+  旧枠30平均 / 新曲枠20平均 / 総合（平均）を表示。曲数不足でも 30/20 で割る設定。
+</div>
+
+<!-- ===== サマリー ===== -->
+<div class="twoCols">
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <b>旧枠レーティング（上位30平均）</b>
+      <span class="pill" id="bestCountInfo">0/30</span>
+    </div>
+    <div class="big" id="bestAvg">-</div>
+    <div class="muted" id="bestDetail"></div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <b>新曲枠レーティング</b>
+      <span class="pill" id="newCountInfo">0/20</span>
+    </div>
+    <div class="big" id="newAvg">-</div>
+    <div class="muted" id="newDetail"></div>
+  </div>
+</div>
+
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center;">
+    <b>総合レーティング</b>
+    <span class="pill" id="overallInfo">-</span>
+  </div>
+
+  <div class="row">
+    <!-- <div>
+      <div class="muted">総合（あなたの定義）= (旧枠平均 + 新曲枠平均) / 2</div>
+      <div class="big" id="overallRating">-</div>
+    </div> -->
+    <div>
+      <div class="muted">(旧枠上位30曲 + 新曲枠上位20曲) / 50</div>
+      <div class="big" id="overall50">-</div>
+    </div>
+  </div>
+
+  <hr style="border:none; border-top:1px solid #eee; margin:12px 0;">
+
+  <div class="row">
+    <div>
+      <label>目標レート（総合）</label>
+      <input id="targetOverall" type="number" step="0.0001" placeholder="例：15.2500">
+    </div>
+    <div>
+      <label>目標達成に必要な「新曲枠平均」</label>
+      <input id="needNewAvg" type="text" readonly>
+      <div class="muted" id="needNewMsg"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 追加フォーム（曲DB方式：サジェスト） ===== -->
+<div class="card">
+  <b>曲追加（曲名検索→難易度→枠→スコア）</b>
+  <div class="muted">曲が多いのでサジェスト式。曲データに無い場合は下の手入力を使用してください。</div>
+
+  <div class="row">
+    <div class="suggestWrap">
+      <label>曲名（入力すると候補が出る）</label>
+      <input id="songInput" placeholder="例：Lapis / Metaverse / 祈 など">
+      <div id="suggestBox" class="suggestBox"></div>
+      <div class="muted" id="pickedSongMsg"></div>
+    </div>
+
+    <div>
+      <label>難易度</label>
+      <select id="diffSelect">
+        <option value="expert">EXPERT</option>
+        <option value="master">MASTER</option>
+        <option value="ultima">ULTIMA</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="row3">
+    <div>
+      <label>枠</label>
+      <select id="bucketSelect">
+        <option value="best">旧枠（ベスト枠）</option>
+        <option value="new">新曲枠</option>
+      </select>
+    </div>
+    <div>
+      <label>定数（自動）</label>
+      <input id="autoLevel" type="text" readonly>
+    </div>
+    <div>
+      <label>スコア</label>
+      <input id="scoreInput" type="number" step="1" placeholder="例：1007500">
+    </div>
+  </div>
+
+  <button id="addFromDbBtn">追加</button>
+  <div class="muted" style="margin-top:8px;">※ 975,000未満は今は未対応（必要なら後で拡張）</div>
+
+  <details style="margin-top:10px;">
+    <summary>（重要）定数表を貼り付けて自動取り込み</summary>
+    <div class="muted" style="margin-top:8px;">
+      あなたが貼った形式（Lv見出し→「MAS/ULT/EXP」行→曲名…）をなるべく拾う。<br>
+      「MAS」「ULT」「EXP」だけ見て、曲名と定数（見出しの15.7等）を登録する。
+    </div>
+    <label>ここに定数表テキストを貼り付け</label>
+    <textarea id="importText" rows="10" placeholder="ここに貼り付け"></textarea>
+    <button id="importBtn">取り込む（曲DBに追加）</button>
+    <div class="muted" id="importResult"></div>
+  </details>
+</div>
+
+<!-- ===== 追加フォーム（手入力方式：残す） ===== -->
+<div class="card">
+  <b>曲追加（手入力：曲名/定数）</b>
+  <div class="row">
+    <div>
+      <label>曲名（任意）</label>
+      <input id="manualTitle" placeholder="例：クロートーと星の観測者" />
+    </div>
+    <div>
+      <label>譜面定数</label>
+      <input id="manualLevel" type="number" step="0.1" placeholder="例：14.0" />
+    </div>
+  </div>
+
+  <div class="row">
+    <div>
+      <label>枠</label>
+      <select id="manualBucket">
+        <option value="best">旧枠（ベスト枠）</option>
+        <option value="new">新曲枠</option>
+      </select>
+    </div>
+    <div>
+      <label>スコア</label>
+      <input id="manualScore" type="number" step="1" placeholder="例：1007500" />
+    </div>
+  </div>
+
+  <button id="addManualBtn">手入力で追加</button>
+</div>
+
+<div class="card">
+  <button id="clearBtn">全消去</button>
+  <div class="warn" style="margin-top:8px;">※ 全消去はブラウザ保存も消える</div>
+</div>
+
+<!-- ===== リスト表示 ===== -->
+<div class="twoCols">
+  <div class="card">
+    <b>旧枠：レート順リスト</b>
+    <div class="muted">行クリックで削除</div>
+    <table>
+      <thead>
+        <tr>
+          <th class="center col-rank">#</th>
+          <th>曲名</th>
+          <th class="center col-diff">難易度</th>
+          <th class="num col-level">定数</th>
+          <th class="num col-score">スコア</th>
+          <th class="num col-rate">レート</th>
+        </tr>
+      </thead>
+      <tbody id="bestList"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <b>新曲枠：レート順リスト</b>
+    <div class="muted">行クリックで削除</div>
+    <table>
+      <thead>
+        <tr>
+          <th class="center col-rank">#</th>
+          <th>曲名</th>
+          <th class="center col-diff">難易度</th>
+          <th class="num col-level">定数</th>
+          <th class="num col-score">スコア</th>
+          <th class="num col-rate">レート</th>
+        </tr>
+      </thead>
+      <tbody id="newList"></tbody>
+    </table>
+  </div>
+</div>
+
+  <script src="script.js"></script>
+
+<hr style="margin-top:40px; border:none; border-top:1px solid #eee;">
+
+<div style="font-size:12px; color:#666; line-height:1.6; margin-top:12px;">
+  <p>※ 本サイトは非公式ツールです。</p>
+  <p>※ 曲名・定数データは参考情報であり、各権利はそれぞれの権利者に帰属します。</p>
+  <p>※ 問題がある場合は削除いたします。</p>
+</div>
+
+
+</body>
+</html>
